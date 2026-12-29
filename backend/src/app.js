@@ -11,6 +11,8 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 import { query } from './db/database.js';
 
 export const app = express();
+// In Compose only Nginx can reach the API from outside the Docker network.
+if (process.env.TRUST_PROXY === '1') app.set('trust proxy', 1);
 app.use(helmet());
 app.use(cors({ origin: config.corsOrigin }));
 app.use(rateLimit({ windowMs: 15 * 60 * 1000, limit: 300, standardHeaders: 'draft-7', legacyHeaders: false }));

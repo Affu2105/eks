@@ -8,3 +8,9 @@ coverage
 *.log
 .cache
 **/*.test.js
+.aws
+.kube
+.npmrc
+*.pem
+*.key
+*.kubeconfig

@@ -43,6 +43,7 @@ export const config = {
     name: process.env.DB_NAME || 'employee_management',
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD,
+    ca: process.env.DB_SSL_CA,
     ssl: normalizeDbSsl()
   }
 };

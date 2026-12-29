@@ -6,3 +6,11 @@ dist/
 coverage/
 *.log
 .DS_Store
+.aws/
+.kube/
+*.kubeconfig
+*.pem
+*.key
+.npmrc
+*.secret.yaml
+*.secret.yml

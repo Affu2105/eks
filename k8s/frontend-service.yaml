@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: frontend
+  namespace: default
+  annotations:
+    service.beta.kubernetes.io/aws-load-balancer-scheme: internet-facing
+    service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: ip
+spec:
+  type: LoadBalancer
+  loadBalancerClass: eks.amazonaws.com/nlb
+  # The workflow replaces this documentation address with your trusted IPv4 address.
+  loadBalancerSourceRanges:
+    - 192.0.2.1/32
+  selector:
+    app: employee-frontend
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

@@ -7,3 +7,9 @@ coverage
 npm-debug.log*
 *.log
 .vite
+.aws
+.kube
+.npmrc
+*.pem
+*.key
+*.kubeconfig

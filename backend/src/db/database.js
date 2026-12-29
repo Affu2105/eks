@@ -9,7 +9,10 @@ export const pool = new Pool({
   database: config.database.name,
   user: config.database.user,
   password: config.database.password,
-  ssl: config.database.ssl ? { rejectUnauthorized: false } : false,
+  ssl: config.database.ssl ? {
+    ca: config.database.ca,
+    rejectUnauthorized: Boolean(config.database.ca)
+  } : false,
   max: 10,
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000

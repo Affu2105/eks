@@ -1,0 +1,160 @@
+name: Build, scan and deploy to EKS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: employee-management-eks-default
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      AWS_REGION: eu-north-1
+      ACCOUNT_ID: "359013544800"
+      ECR_REPOSITORY: employee-ecr
+      EKS_CLUSTER: employee-management-app
+      FRONTEND_IPV4: ${{ vars.FRONTEND_IPV4 }}
+
+    steps:
+      - name: Check out the commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build frontend
+        run: docker build --pull -t employee-frontend:local ./frontend
+
+      - name: Build backend
+        run: docker build --pull -t employee-backend:local ./backend
+
+      - name: Set up Snyk CLI
+        id: snyk
+        uses: snyk/actions/setup@11b673cfb4b0dc0d860a1323caa199d54950dcce
+        with:
+          snyk-version: v1.1310.0
+
+      - name: Scan frontend with Snyk
+        id: frontend_scan
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: snyk container test employee-frontend:local --file=frontend/Dockerfile --severity-threshold=high
+
+      # Report both results. A failure in either scan blocks all later steps.
+      - name: Scan backend with Snyk
+        id: backend_scan
+        if: "!cancelled() && steps.snyk.outcome == 'success'"
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: snyk container test employee-backend:local --file=backend/Dockerfile --severity-threshold=high
+
+      - name: Configure AWS credentials
+        if: success() && steps.frontend_scan.outcome == 'success' && steps.backend_scan.outcome == 'success'
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: ${{ env.ACCOUNT_ID }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+
+      - name: Verify the existing repository and sign in to ECR
+        run: |
+          python3 -c 'import ipaddress, os; ipaddress.IPv4Address(os.environ["FRONTEND_IPV4"])' || {
+            echo "::error::Set FRONTEND_IPV4 to one trusted public IPv4 address without a CIDR suffix."
+            exit 1
+          }
+          registry="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" --query 'repositories[0].repositoryUri'
+          aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
+          echo "REPO=$registry/$ECR_REPOSITORY" >> "$GITHUB_ENV"
+
+      - name: Tag both scanned images with the commit SHA
+        run: |
+          docker tag employee-frontend:local "$REPO:frontend-$GITHUB_SHA"
+          docker tag employee-backend:local "$REPO:backend-$GITHUB_SHA"
+
+      - name: Push frontend
+        run: docker push "$REPO:frontend-$GITHUB_SHA"
+
+      - name: Push backend
+        run: docker push "$REPO:backend-$GITHUB_SHA"
+
+      - name: Connect to EKS with a matching kubectl version
+        run: |
+          minor=$(aws eks describe-cluster --name "$EKS_CLUSTER" --query cluster.version --output text)
+          version=$(curl -fsSL "https://dl.k8s.io/release/stable-$minor.txt")
+          url="https://dl.k8s.io/release/$version/bin/linux/amd64/kubectl"
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "$url"
+          echo "$(curl -fsSL "$url.sha256")  kubectl" | sha256sum --check
+          chmod +x kubectl
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+          aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION"
+          ./kubectl --request-timeout=20s auth can-i patch deployments.apps/backend -n default
+
+      - name: Create or update the backend Secret
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+        run: |
+          if (( ${#JWT_SECRET} < 32 )); then
+            echo "::error::JWT_SECRET must be at least 32 characters."
+            exit 1
+          fi
+          # Keep values out of command arguments, logs and the repository.
+          dir=$(mktemp -d)
+          trap 'rm -rf "$dir"' EXIT
+          for key in DB_HOST DB_PORT DB_NAME DB_USER DB_PASSWORD JWT_SECRET; do
+            if [[ -z "${!key}" ]]; then
+              echo "::error::Missing $key"
+              exit 1
+            fi
+            printf '%s' "${!key}" > "$dir/$key"
+          done
+          curl -fsSL "https://truststore.pki.rds.amazonaws.com/$AWS_REGION/$AWS_REGION-bundle.pem" -o "$dir/DB_SSL_CA"
+          openssl x509 -in "$dir/DB_SSL_CA" -noout
+          if ! kubectl create secret generic employee-backend -n default --from-file="$dir" --dry-run=client -o yaml |
+            kubectl apply --server-side -n default -f - 2>/dev/null; then
+            echo "::error::Could not apply employee-backend. Check EKS access and Secret permissions."
+            exit 1
+          fi
+
+      - name: Deploy backend and wait for PostgreSQL readiness
+        run: |
+          kubectl apply -f k8s/backend-service.yaml
+          sed -e "s/COMMIT_SHA/$GITHUB_SHA/g" -e "s/DEPLOY_RUN/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/g" \
+            k8s/backend-deployment.yaml | kubectl apply -f -
+          kubectl rollout status deployment/backend -n default --timeout=10m
+
+      - name: Deploy frontend and check pods
+        run: |
+          sed -e "s/COMMIT_SHA/$GITHUB_SHA/g" -e "s/DEPLOY_RUN/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/g" \
+            k8s/frontend-deployment.yaml | kubectl apply -f -
+          kubectl rollout status deployment/frontend -n default --timeout=5m
+          kubectl get pods -n default -l project=employee-management
+          kubectl get pods -n default -l project=employee-management -o json |
+            jq -e '[.items[] | select(.metadata.deletionTimestamp == null)] |
+              length > 0 and all(.[]; any(.status.conditions[]?; .type == "Ready" and .status == "True"))'
+          sed "s/192\.0\.2\.1/$FRONTEND_IPV4/" k8s/frontend-service.yaml | kubectl apply -f -
+
+      - name: Display the load balancer endpoint
+        run: |
+          kubectl wait -n default service/frontend --for=jsonpath='{.status.loadBalancer.ingress[0].hostname}' --timeout=10m
+          host=$(kubectl get service frontend -n default -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+          echo "Application URL: http://$host"
+          echo "Application URL: http://$host" >> "$GITHUB_STEP_SUMMARY"
