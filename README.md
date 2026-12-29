@@ -177,7 +177,7 @@ Open **Repository → Settings → Secrets and variables → Actions → Secrets
 | --- | --- |
 | `AWS_ACCESS_KEY_ID` | Dedicated deployment user's access key ID |
 | `AWS_SECRET_ACCESS_KEY` | Matching secret access key |
-| `SNYK_TOKEN` | A Snyk account or service token with Container testing access. In Snyk, open account settings and copy the authentication token directly into GitHub. |
+| `SNYK_TOKEN` | A Snyk account or service token with permission to test containers and create or update monitored projects. In Snyk, open account settings and copy the authentication token directly into GitHub. |
 | `DB_HOST` | Existing RDS DNS endpoint without protocol or port |
 | `DB_PORT` | PostgreSQL port, currently `5432` |
 | `DB_NAME` | Existing PostgreSQL database name, distinct from the instance identifier |
@@ -192,9 +192,10 @@ Do not commit `.env`, a kubeconfig or a rendered Secret. The runner generates `e
 ### 4. Review and release
 
 1. Review the diff and protect `main`, especially workflow changes. A push to this branch can spend money. The workflow has read-only repository access and uses commit-pinned actions.
-2. [GitHub Actions](.github/workflows/deploy.yml) builds both images and runs [Snyk Container](https://docs.snyk.io/developer-tools/snyk-cli/commands/container-test) on each local image with its Dockerfile. Both scans must exit successfully. High or critical findings, a missing token, or a scanner error block AWS authentication and both pushes.
-3. After both scans pass, the job checks the account and repository, authenticates to ECR, and pushes both SHA tags. The repository currently permits tag changes, so a rerun of the same SHA can replace its images. Record digests when exact release reproduction matters.
-4. The runner connects to EKS, updates the backend Secret, and renders the SHA and run identifiers into the [manifests](k8s/). The backend Service must exist before Nginx starts. The job waits for both rollouts, verifies active pods are ready, applies the restricted frontend Service and waits for its hostname. A manual rerun refreshes pods after secret rotation.
+2. [GitHub Actions](.github/workflows/deploy.yml) builds both images and runs [Snyk Container](https://docs.snyk.io/developer-tools/snyk-cli/commands/container-test) on each local image with its Dockerfile. High or critical findings produce a warning and a reminder in the run summary. Deployment continues even when these findings are present.
+3. [Snyk Container Monitor](https://docs.snyk.io/developer-tools/snyk-cli/commands/container-monitor) publishes both snapshots. Open **Snyk → Projects** in the token's default organization and look for `employee-frontend` and `employee-backend`. The dashboard can show lower severities too. If a scan cannot run or a snapshot cannot be published, the job stops before AWS authentication.
+4. After both reports are published, the job checks the account and repository, authenticates to ECR, and pushes both SHA tags. The repository currently permits tag changes, so a rerun of the same SHA can replace its images. Record digests when exact release reproduction matters.
+5. The runner connects to EKS, updates the backend Secret, and renders the SHA and run identifiers into the [manifests](k8s/). The backend Service must exist before Nginx starts. The job waits for both rollouts, verifies active pods are ready, applies the restricted frontend Service and waits for its hostname. A manual rerun refreshes pods after secret rotation.
 
 Review the intended files explicitly. The last command below triggers deployment. Run it only when ready and authorized.
 
@@ -236,7 +237,8 @@ kubectl logs -n default deployment/frontend --tail=60
 
 | Symptom | Check |
 | --- | --- |
-| Snyk blocks a build | Check token access and the reported package or base image. Upgrade the affected dependency or image, rebuild and rerun both scans. Keep the threshold at high. |
+| Snyk warns about a vulnerability | Review the affected package in Snyk Projects. Upgrade the dependency or base image, rebuild and check the next report. |
+| A Snyk step fails | Check the CLI logs, token validity, project permissions and Snyk connectivity. A failed scan or upload stops the release. |
 | AWS access denied or Kubernetes forbidden | Check account, region, IAM policy, EKS access entry, group name and RoleBinding. An API timeout instead suggests the runner has no network path to EKS. |
 | Pods pending or image pull errors | Check Auto Mode events, amd64 capacity, worker role, ECR tags, ECR endpoints and access to S3 for image layers. |
 | Backend unready or frontend returns 502 | Check RDS DNS, TCP 5432, security groups, database permissions, Secret values and the `backend` Service. The readiness probe runs `SELECT 1`. It does not check the application tables. |

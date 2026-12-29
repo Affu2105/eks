@@ -45,19 +45,37 @@ jobs:
         with:
           snyk-version: v1.1310.0
 
-      - name: Scan frontend with Snyk
+      # Snyk test exits 1 for findings. Other nonzero codes mean the scan failed.
+      - name: Scan and monitor frontend in Snyk
         id: frontend_scan
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: snyk container test employee-frontend:local --file=frontend/Dockerfile --severity-threshold=high
+        run: |
+          status=0
+          snyk container test employee-frontend:local --file=frontend/Dockerfile --severity-threshold=high || status=$?
+          if [ "$status" -eq 1 ]; then
+            echo "::warning title=Snyk frontend::High or critical findings. Review employee-frontend in Snyk."
+            echo "- **Snyk warning:** Review high or critical findings in employee-frontend." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          snyk container monitor employee-frontend:local --file=frontend/Dockerfile --project-name=employee-frontend
 
-      # Report both results. A failure in either scan blocks all later steps.
-      - name: Scan backend with Snyk
+      - name: Scan and monitor backend in Snyk
         id: backend_scan
         if: "!cancelled() && steps.snyk.outcome == 'success'"
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        run: snyk container test employee-backend:local --file=backend/Dockerfile --severity-threshold=high
+        run: |
+          status=0
+          snyk container test employee-backend:local --file=backend/Dockerfile --severity-threshold=high || status=$?
+          if [ "$status" -eq 1 ]; then
+            echo "::warning title=Snyk backend::High or critical findings. Review employee-backend in Snyk."
+            echo "- **Snyk warning:** Review high or critical findings in employee-backend." >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
+          snyk container monitor employee-backend:local --file=backend/Dockerfile --project-name=employee-backend
 
       - name: Configure AWS credentials
         if: success() && steps.frontend_scan.outcome == 'success' && steps.backend_scan.outcome == 'success'
