@@ -30,7 +30,7 @@ employee-management-application-docker/
 
 ## Deploy to Amazon EKS
 
-[The workflow](.github/workflows/deploy.yml) runs on pushes to `main` and manual runs from `main`. It uses one job and queues deployments so two runs cannot change the cluster at the same time. The workflow needs approval to be pushed into use. A successful run can start billable Auto Mode nodes and a Network Load Balancer (NLB).
+[The workflow](.github/workflows/deploy.yml) runs on pushes to `main` and manual runs from `main`. It uses one job and queues deployments so two runs cannot change the cluster at the same time. A successful run can start billable Auto Mode nodes. Configuring `FRONTEND_IPV4` also enables a billable Network Load Balancer (NLB).
 
 ```text
 Browser -> AWS NLB :80 -> frontend Service :80 -> Nginx pods
@@ -185,7 +185,11 @@ Open **Repository → Settings → Secrets and variables → Actions → Secrets
 | `DB_PASSWORD` | That role's database password |
 | `JWT_SECRET` | A strong random signing key of at least 32 characters. Rotating it invalidates previous sessions. |
 
-Under **Variables**, create `FRONTEND_IPV4` with the trusted viewer's public IPv4 address, without `/32`. The workflow uses it as a single-address allowlist on the internet-facing NLB. Update it and rerun if your public IP changes. This is the browser's address, not the GitHub runner's. The deployment uses HTTP port 80 for initial testing. **Do not submit passwords or real employee data over HTTP.** Configure a domain, an ACM certificate and an HTTPS listener before real use. Restrict account registration because the current signup route is open to anyone who can reach the app.
+**For a public load balancer**, get the public IPv4 address from the computer and network where you will open the website. In PowerShell run `curl.exe -4 https://checkip.amazonaws.com`. In GitHub, open **Settings → Secrets and variables → Actions → Variables → New repository variable**. Enter `FRONTEND_IPV4` as the name and paste the single address as the value. An optional `/32` suffix is accepted. The workflow also accepts a repository secret of the same name. The variable takes precedence. Update it and run again if your public IP changes.
+
+**Without an address**, both deployments and the private backend Service still run. The workflow warns and skips creating or updating the public frontend Service. Removing the setting does not revoke access through an existing load balancer. For local access, confirm that `kubectl config current-context` points to `employee-management-app`, run `kubectl port-forward -n default deployment/frontend 8080:80` with an authorized operator account, then open http://localhost:8080. Keep that terminal open.
+
+The load balancer uses HTTP port 80 for initial testing. **Do not submit passwords or real employee data over HTTP.** Configure a domain, an ACM certificate and an HTTPS listener before real use. Restrict account registration because the current signup route is open to anyone who can reach the app.
 
 Do not commit `.env`, a kubeconfig or a rendered Secret. The runner generates `employee-backend` from the six database and authentication values plus the public [regional RDS CA bundle](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.SSL.html). It passes the Secret directly to kubectl and removes the temporary input files on exit. The EKS backend verifies the database certificate with `DB_SSL_CA`. The local configuration without a CA retains its earlier TLS behavior without server certificate verification. No frontend, CORS or AWS credentials are needed in the pods.
 
@@ -195,7 +199,7 @@ Do not commit `.env`, a kubeconfig or a rendered Secret. The runner generates `e
 2. [GitHub Actions](.github/workflows/deploy.yml) builds both images and runs [Snyk Container](https://docs.snyk.io/developer-tools/snyk-cli/commands/container-test) on each local image with its Dockerfile. High or critical findings produce a warning and a reminder in the run summary. Deployment continues even when these findings are present.
 3. [Snyk Container Monitor](https://docs.snyk.io/developer-tools/snyk-cli/commands/container-monitor) publishes both snapshots. Open **Snyk → Projects** in the token's default organization and look for `employee-frontend` and `employee-backend`. The dashboard can show lower severities too. If a scan cannot run or a snapshot cannot be published, the job stops before AWS authentication.
 4. After both reports are published, the job checks the account and repository, authenticates to ECR, and pushes both SHA tags. The repository currently permits tag changes, so a rerun of the same SHA can replace its images. Record digests when exact release reproduction matters.
-5. The runner connects to EKS, updates the backend Secret, and renders the SHA and run identifiers into the [manifests](k8s/). The backend Service must exist before Nginx starts. The job waits for both rollouts, verifies active pods are ready, applies the restricted frontend Service and waits for its hostname. A manual rerun refreshes pods after secret rotation.
+5. The runner connects to EKS, updates the backend Secret, and renders the SHA and run identifiers into the [manifests](k8s/). The backend Service must exist before Nginx starts. The job waits for both rollouts and verifies active pods are ready. When `FRONTEND_IPV4` is configured, it applies the restricted frontend Service and waits for its hostname. A manual rerun refreshes pods after secret rotation.
 
 Review the intended files explicitly. The last command below triggers deployment. Run it only when ready and authorized.
 
@@ -212,7 +216,7 @@ git commit -m "Scan both images before deploying Peopleboard to EKS"
 git push origin main
 ```
 
-For a manual run, select **Actions → Build, scan and deploy to EKS → Run workflow → main**. The final summary shows `http://<NLB-hostname>`. From the allowed client, check the home page and database readiness once DNS has propagated.
+For a manual run, select **Actions → Build, scan and deploy to EKS → Run workflow → main**. The final summary shows either port-forward instructions or `http://<NLB-hostname>`. For a load balancer, check the home page and database readiness from the allowed client once DNS has propagated.
 
 ```bash
 kubectl get svc frontend backend -n default

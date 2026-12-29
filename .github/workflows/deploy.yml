@@ -25,7 +25,6 @@ jobs:
       ACCOUNT_ID: "359013544800"
       ECR_REPOSITORY: employee-ecr
       EKS_CLUSTER: employee-management-app
-      FRONTEND_IPV4: ${{ vars.FRONTEND_IPV4 }}
 
     steps:
       - name: Check out the commit
@@ -88,10 +87,6 @@ jobs:
 
       - name: Verify the existing repository and sign in to ECR
         run: |
-          python3 -c 'import ipaddress, os; ipaddress.IPv4Address(os.environ["FRONTEND_IPV4"])' || {
-            echo "::error::Set FRONTEND_IPV4 to one trusted public IPv4 address without a CIDR suffix."
-            exit 1
-          }
           registry="$ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
           aws ecr describe-repositories --repository-names "$ECR_REPOSITORY" --query 'repositories[0].repositoryUri'
           aws ecr get-login-password | docker login --username AWS --password-stdin "$registry"
@@ -168,10 +163,25 @@ jobs:
           kubectl get pods -n default -l project=employee-management -o json |
             jq -e '[.items[] | select(.metadata.deletionTimestamp == null)] |
               length > 0 and all(.[]; any(.status.conditions[]?; .type == "Ready" and .status == "True"))'
-          sed "s/192\.0\.2\.1/$FRONTEND_IPV4/" k8s/frontend-service.yaml | kubectl apply -f -
 
-      - name: Display the load balancer endpoint
+      - name: Configure frontend access and display the endpoint
+        env:
+          FRONTEND_IPV4: ${{ vars.FRONTEND_IPV4 || secrets.FRONTEND_IPV4 }}
         run: |
+          if [[ -z "$FRONTEND_IPV4" ]]; then
+            echo "::warning::FRONTEND_IPV4 is empty. Skipping the public load balancer. Any existing Service remains unchanged."
+            echo 'Set FRONTEND_IPV4 in Settings → Secrets and variables → Actions → Variables, then run the workflow again.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'For local access with the correct EKS context, run `kubectl port-forward -n default deployment/frontend 8080:80` and open http://localhost:8080.' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # Accept one address with or without /32. Never widen the allowlist.
+          ip="${FRONTEND_IPV4%/32}"
+          if ! python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$ip" 2>/dev/null; then
+            echo "::error::FRONTEND_IPV4 must be a single IPv4 address, optionally ending in /32."
+            exit 1
+          fi
+          sed "s/192\.0\.2\.1/$ip/" k8s/frontend-service.yaml | kubectl apply -f -
           kubectl wait -n default service/frontend --for=jsonpath='{.status.loadBalancer.ingress[0].hostname}' --timeout=10m
           host=$(kubectl get service frontend -n default -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
           echo "Application URL: http://$host"
