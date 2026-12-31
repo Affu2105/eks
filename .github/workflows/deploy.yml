@@ -24,7 +24,7 @@ jobs:
       AWS_REGION: eu-north-1
       ACCOUNT_ID: "359013544800"
       ECR_REPOSITORY: employee-ecr
-      EKS_CLUSTER: employee-management-app
+      EKS_CLUSTER: ekscontainer
 
     steps:
       - name: Check out the commit
